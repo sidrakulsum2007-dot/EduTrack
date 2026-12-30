@@ -32,6 +32,45 @@ def get_db():
 
 
 def init_auth_db():
+    def init_app_db():
+    conn = get_db()
+
+    conn.executescript("""
+        CREATE TABLE IF NOT EXISTS students (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            student_code TEXT NOT NULL UNIQUE,
+            full_name TEXT NOT NULL,
+            class_name TEXT NOT NULL,
+            guardian_name TEXT,
+            guardian_phone TEXT,
+            created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS attendance (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            student_id INTEGER NOT NULL,
+            attendance_date TEXT NOT NULL,
+            status TEXT NOT NULL,
+            FOREIGN KEY (student_id) REFERENCES students(id),
+            UNIQUE(student_id, attendance_date)
+        );
+
+        CREATE TABLE IF NOT EXISTS followups (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            student_id INTEGER NOT NULL,
+            followup_date TEXT NOT NULL,
+            contact_method TEXT NOT NULL,
+            notes TEXT NOT NULL,
+            next_action TEXT,
+            FOREIGN KEY (student_id) REFERENCES students(id)
+        );
+    """)
+
+    conn.commit()
+    conn.close()
+
+
+init_app_db()
     conn = get_db()
     conn.execute("""
         CREATE TABLE IF NOT EXISTS users (
