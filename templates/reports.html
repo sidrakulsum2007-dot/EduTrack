@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block title %}Reports | EduTrack{% endblock %}
+{% block heading %}Reports{% endblock %}
+{% block content %}
+<div class="page-intro"><div><h1>Attendance & risk report</h1><p class="muted">A summary of attendance patterns in the latest 30 recorded days per student.</p></div><button class="btn secondary" onclick="window.print()">Print report</button></div>
+<div class="stat-grid three">
+<div class="stat-card"><div class="stat-top"><span>High risk</span><span class="stat-icon red">!</span></div><strong>{{ high }}</strong><small>Below 60% attendance</small></div>
+<div class="stat-card"><div class="stat-top"><span>Medium risk</span><span class="stat-icon orange">◎</span></div><strong>{{ medium }}</strong><small>60–74% attendance</small></div>
+<div class="stat-card"><div class="stat-top"><span>Low risk</span><span class="stat-icon green">✓</span></div><strong>{{ low }}</strong><small>75% or above</small></div>
+</div>
+<div class="panel table-panel"><div class="panel-head"><h3>Student risk overview</h3></div><div class="table-wrap"><table><thead><tr><th>STUDENT</th><th>CLASS</th><th>ATTENDANCE</th><th>RISK</th><th>INDICATOR</th></tr></thead><tbody>
+{% for s in students %}<tr><td><b>{{ s.full_name }}</b><small class="block">{{ s.student_code }}</small></td><td>{{ s.class_name }}</td><td>{% if s.percentage %}{{ s.percentage }}%{% else %}No data{% endif %}</td><td><span class="pill {{ s.risk|lower|replace(' ','-') }}">{{ s.risk }}</span></td><td>{{ s.reason }}</td></tr>{% else %}<tr><td colspan="5" class="empty-cell">No student records available.</td></tr>{% endfor %}
+</tbody></table></div></div>
+<div class="notice"><b>How risk is calculated:</b> High = below 60%; Medium = 60–74%; Low = 75% or above, based on up to the latest 30 recorded attendance entries. No attendance records means Not rated. These are configurable demonstration thresholds, not a validated prediction model.</div>
+{% endblock %}

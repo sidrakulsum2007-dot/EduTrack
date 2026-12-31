@@ -1,0 +1,142 @@
+
+{% extends "base.html" %}
+
+{% block title %}Follow-ups | EduTrack{% endblock %}
+{% block heading %}Follow-ups{% endblock %}
+
+{% block content %}
+
+<div class="page-intro">
+    <div>
+        <h1>Student Follow-ups</h1>
+        <p class="muted">Record supportive conversations and next steps.</p>
+    </div>
+</div>
+
+<!-- Follow-up Form -->
+<div class="panel form-panel">
+
+    <div class="panel-head">
+        <h3>Log a Follow-up</h3>
+    </div>
+
+    <form method="post" class="student-form">
+
+        <label>
+            Student *
+            <select name="student_id" required>
+                <option value="">Select student</option>
+                {% for s in students %}
+                <option value="{{ s.id }}">
+                    {{ s.full_name }} ({{ s.student_code }})
+                </option>
+                {% endfor %}
+            </select>
+        </label>
+
+        <label>
+            Date
+            <input type="date" name="followup_date" value="{{ today or '' }}">
+        </label>
+
+        <label>
+            Contact Method
+            <select name="contact_method">
+                <option>Phone</option>
+                <option>In person</option>
+                <option>Parent meeting</option>
+                <option>Home visit</option>
+                <option>Other</option>
+            </select>
+        </label>
+
+        <label class="span-two">
+            Notes *
+            <textarea
+                name="notes"
+                rows="3"
+                placeholder="Briefly record the discussion and support offered..."
+                required></textarea>
+        </label>
+
+        <label class="span-two">
+            Next Action
+            <input
+                name="next_action"
+                placeholder="e.g. Check attendance next week">
+        </label>
+
+        <div class="form-action">
+            <button
+                class="btn primary"
+                type="submit"
+                {% if not students %}disabled{% endif %}>
+                Save Follow-up
+            </button>
+        </div>
+
+    </form>
+</div>
+
+<!-- Follow-up History -->
+<div class="panel table-panel">
+
+    <div class="panel-head">
+        <h3>Follow-up History</h3>
+        <span class="muted small">{{ history|length }} entries</span>
+    </div>
+
+    <div class="table-wrap">
+
+        <table>
+            <thead>
+                <tr>
+                    <th>DATE</th>
+                    <th>STUDENT</th>
+                    <th>METHOD</th>
+                    <th>NOTES & NEXT ACTION</th>
+                </tr>
+            </thead>
+
+            <tbody>
+
+                {% for f in history %}
+
+                <tr>
+                    <td>{{ f.followup_date }}</td>
+
+                    <td>
+                        <b>{{ f.full_name }}</b>
+                        <small class="block">{{ f.student_code }}</small>
+                    </td>
+
+                    <td>{{ f.contact_method }}</td>
+
+                    <td>
+                        <div>{{ f.notes }}</div>
+
+                        {% if f.next_action %}
+                        <small class="block muted">
+                            <b>Next Action:</b> {{ f.next_action }}
+                        </small>
+                        {% endif %}
+                    </td>
+                </tr>
+
+                {% else %}
+
+                <tr>
+                    <td colspan="4" class="empty-cell">
+                        No follow-ups recorded yet.
+                    </td>
+                </tr>
+
+                {% endfor %}
+
+            </tbody>
+        </table>
+
+    </div>
+</div>
+
+{% endblock %}

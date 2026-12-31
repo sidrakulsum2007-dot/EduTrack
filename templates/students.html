@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% block title %}Students | EduTrack{% endblock %}
+{% block heading %}Students{% endblock %}
+{% block content %}
+<div class="page-intro"><div><h1>Student records</h1><p class="muted">Add and manage student information.</p></div></div>
+<div class="panel form-panel"><div class="panel-head"><h3>Add a student</h3><span class="muted small">Required fields marked *</span></div>
+<form method="post" class="student-form">
+  <label>Student ID *<input name="student_code" placeholder="e.g. STU001" required></label>
+  <label>Full name *<input name="full_name" placeholder="Student full name" required></label>
+  <label>Class / Grade *<input name="class_name" placeholder="e.g. Grade 8A" required></label>
+  <label>Parent / Guardian<input name="guardian_name" placeholder="Guardian name"></label>
+  <label>Guardian phone<input name="guardian_phone" placeholder="Phone number"></label>
+  <div class="form-action"><button class="btn primary" type="submit">＋ Add student</button></div>
+</form></div>
+<div class="panel table-panel"><div class="panel-head"><h3>All students</h3><span class="muted small">{{ students|length }} records</span></div>
+<div class="table-wrap"><table><thead><tr><th>STUDENT</th><th>CLASS</th><th>ATTENDANCE</th><th>RISK LEVEL</th><th></th></tr></thead><tbody>
+{% for s in students %}<tr><td><div class="table-person"><div class="student-initial">{{ s.full_name[0] }}</div><div><b>{{ s.full_name }}</b><small>{{ s.student_code }}</small></div></div></td><td>{{ s.class_name }}</td><td>{% if s.percentage %}{{ s.percentage }}%{% else %}—{% endif %}</td><td><span class="pill {{ s.risk|lower|replace(' ','-') }}">{{ s.risk }}</span></td><td><form method="post" action="{{ url_for('delete_student',student_id=s.id) }}" onsubmit="return confirm('Delete this student and their attendance/follow-up records?')"><button class="icon-btn danger" title="Delete student">×</button></form></td></tr>
+{% else %}<tr><td colspan="5" class="empty-cell">No students yet. Add your first student above.</td></tr>{% endfor %}
+</tbody></table></div></div>
+{% endblock %}

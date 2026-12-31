@@ -1,0 +1,134 @@
+
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+
+    <title>{% block title %}EduTrack{% endblock %}</title>
+
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+
+<body>
+
+{% if session.get('teacher_id') %}
+
+<div class="app-shell">
+
+    <!-- Sidebar -->
+    <aside class="sidebar">
+
+        <a class="brand" href="{{ url_for('dashboard') }}">
+            <span class="brand-icon">E</span>
+            <span>
+                EduTrack
+                <small>STUDENT SUPPORT</small>
+            </span>
+        </a>
+
+        <div class="nav-label">WORKSPACE</div>
+
+        <a class="nav-link {% if request.endpoint=='dashboard' %}active{% endif %}"
+           href="{{ url_for('dashboard') }}">
+            ▦ <span>Dashboard</span>
+        </a>
+
+        <a class="nav-link {% if request.endpoint=='students_page' %}active{% endif %}"
+           href="{{ url_for('students_page') }}">
+            ♙ <span>Students</span>
+        </a>
+
+        <a class="nav-link {% if request.endpoint=='attendance_page' %}active{% endif %}"
+           href="{{ url_for('attendance_page') }}">
+            ✓ <span>Attendance</span>
+        </a>
+
+        <a class="nav-link {% if request.endpoint=='followups_page' %}active{% endif %}"
+           href="{{ url_for('followups_page') }}">
+            ☏ <span>Follow-ups</span>
+        </a>
+
+        <a class="nav-link {% if request.endpoint=='reports' %}active{% endif %}"
+           href="{{ url_for('reports') }}">
+            ▤ <span>Reports</span>
+        </a>
+
+        <!-- Teacher profile -->
+        <div class="sidebar-bottom">
+            <div class="avatar">
+                {{ session.get('teacher_name','T')[0] }}
+            </div>
+
+            <div class="user-info">
+                <b>{{ session.get('teacher_name') }}</b>
+                <small>Teacher account</small>
+            </div>
+
+            <a class="logout" href="{{ url_for('logout') }}">↪</a>
+        </div>
+
+    </aside>
+
+    <!-- Main content -->
+    <main class="main-area">
+
+        <header class="topbar">
+
+            <div>
+                <span class="eyebrow">SCHOOL SUPPORT SYSTEM</span>
+
+                <h2>
+                    {% block heading %}Overview{% endblock %}
+                </h2>
+            </div>
+
+            <div class="top-right">
+                <span class="today">{{ now if now else '' }}</span>
+
+                <span class="top-avatar">
+                    {{ session.get('teacher_name','T')[0] }}
+                </span>
+            </div>
+
+        </header>
+
+        <section class="content">
+
+            {% with messages = get_flashed_messages(with_categories=true) %}
+                {% if messages %}
+                    {% for category,message in messages %}
+                        <div class="flash {{ category }}">
+                            {{ message }}
+                        </div>
+                    {% endfor %}
+                {% endif %}
+            {% endwith %}
+
+            {% block content %}{% endblock %}
+
+        </section>
+
+        <!-- Creator credit -->
+        <footer class="site-footer">
+            <strong>EduTrack</strong> – Student Support System
+
+            <span>Designed & Developed by Sidra Kulsum</span>
+
+            <small>Supporting students, building brighter futures.</small>
+        </footer>
+
+    </main>
+
+</div>
+
+{% else %}
+
+    {% block public_content %}{% endblock %}
+
+{% endif %}
+
+<script src="{{ url_for('static', filename='script.js') }}"></script>
+
+</body>
+</html>

@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% block title %}Attendance | EduTrack{% endblock %}
+{% block heading %}Attendance{% endblock %}
+{% block content %}
+<div class="page-intro"><div><h1>Daily attendance</h1><p class="muted">Record each student's attendance for a selected date.</p></div></div>
+<div class="panel table-panel"><form method="get" class="date-filter"><label>Attendance date<input type="date" name="day" value="{{ selected_day }}" onchange="this.form.submit()"></label><span class="muted small">Choose a date, mark each student, then save.</span></form>
+<form method="post"><input type="hidden" name="attendance_date" value="{{ selected_day }}">
+<div class="table-wrap"><table><thead><tr><th>STUDENT</th><th>CLASS</th><th>STATUS</th></tr></thead><tbody>
+{% for s in students %}<tr><td><div class="table-person"><div class="student-initial">{{ s.full_name[0] }}</div><div><b>{{ s.full_name }}</b><small>{{ s.student_code }}</small></div></div></td><td>{{ s.class_name }}</td><td><select class="status-select" name="status_{{ s.id }}"><option value="Present" {% if status_map.get(s.id)=='Present' %}selected{% endif %}>Present</option><option value="Absent" {% if status_map.get(s.id)=='Absent' %}selected{% endif %}>Absent</option><option value="Late" {% if status_map.get(s.id)=='Late' %}selected{% endif %}>Late</option></select></td></tr>
+{% else %}<tr><td colspan="3" class="empty-cell">Add students before marking attendance.</td></tr>{% endfor %}
+</tbody></table></div><div class="table-footer"><span class="muted small">Late is counted as attended in the percentage.</span><button class="btn primary" type="submit" {% if not students %}disabled{% endif %}>Save attendance</button></div></form></div>
+{% endblock %}

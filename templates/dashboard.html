@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% block title %}Dashboard | EduTrack{% endblock %}
+{% block heading %}Dashboard{% endblock %}
+{% block content %}
+<div class="welcome-row"><div><h1>Good day, {{ teacher_name }} <span>✦</span></h1><p class="muted">Here is your student support overview for today.</p></div><a class="btn primary" href="{{ url_for('attendance_page') }}">＋ Mark attendance</a></div>
+<div class="stat-grid">
+  <div class="stat-card"><div class="stat-top"><span>Total students</span><span class="stat-icon blue">♙</span></div><strong>{{ total }}</strong><small>Registered students</small></div>
+  <div class="stat-card"><div class="stat-top"><span>Present today</span><span class="stat-icon green">✓</span></div><strong>{{ present }}</strong><small>Marked present today</small></div>
+  <div class="stat-card"><div class="stat-top"><span>Absent today</span><span class="stat-icon orange">!</span></div><strong>{{ absent }}</strong><small>Marked absent today</small></div>
+  <div class="stat-card"><div class="stat-top"><span>Follow-ups logged</span><span class="stat-icon purple">☏</span></div><strong>{{ followups }}</strong><small>Support actions recorded</small></div>
+</div>
+<div class="section-heading"><div><h3>Students needing attention</h3><p class="muted">Early-warning indicators based on recent recorded attendance.</p></div><a class="text-link" href="{{ url_for('reports') }}">View reports →</a></div>
+<div class="two-col">
+  <div class="panel"><div class="panel-head"><h3>High risk</h3><span class="pill high">{{ high|length }} students</span></div>
+    {% if high %}<div class="student-list">{% for s in high %}<div class="student-line"><div class="student-initial">{{ s.full_name[0] }}</div><div class="student-main"><b>{{ s.full_name }}</b><small>{{ s.student_code }} · {{ s.class_name }}</small></div><div class="risk-percent">{{ s.percentage }}%<small>attendance</small></div></div>{% endfor %}</div>{% else %}<div class="empty-state"><span>✓</span><b>No high-risk students identified</b><small>Students with sufficient attendance records will appear here.</small></div>{% endif %}
+  </div>
+  <div class="panel"><div class="panel-head"><h3>Medium risk</h3><span class="pill medium">{{ medium|length }} students</span></div>
+    {% if medium %}<div class="student-list">{% for s in medium %}<div class="student-line"><div class="student-initial">{{ s.full_name[0] }}</div><div class="student-main"><b>{{ s.full_name }}</b><small>{{ s.student_code }} · {{ s.class_name }}</small></div><div class="risk-percent">{{ s.percentage }}%<small>attendance</small></div></div>{% endfor %}</div>{% else %}<div class="empty-state"><span>◎</span><b>No medium-risk students</b><small>Students needing a closer look will appear here.</small></div>{% endif %}
+  </div>
+</div>
+<div class="notice"><b>Important:</b> Risk levels are only attendance-based early-warning indicators. They do not predict or confirm that a student will drop out. Review each student's circumstances and follow your school's safeguarding procedures.</div>
+{% endblock %}
