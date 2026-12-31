@@ -1,4 +1,3 @@
-
 import os
 import sqlite3
 import secrets
@@ -6,23 +5,22 @@ from datetime import date
 from flask import Flask, request, redirect, url_for, flash, render_template_string, session
 from werkzeug.security import generate_password_hash, check_password_hash
 
+# --------------------------------------------------
+# APPLICATION CONFIGURATION
+# --------------------------------------------------
+
 app = Flask(__name__)
 
-# Keep the session-signing key stable between app restarts.
-SECRET_KEY_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".edutrack_secret")
-if os.path.exists(SECRET_KEY_FILE):
-    with open(SECRET_KEY_FILE, "r", encoding="utf-8") as key_file:
-        app.secret_key = key_file.read().strip()
-else:
-    app.secret_key = secrets.token_hex(32)
-    with open(SECRET_KEY_FILE, "w", encoding="utf-8") as key_file:
-        key_file.write(app.secret_key)
-
+app.secret_key = os.environ.get("SECRET_KEY") or secrets.token_hex(32)
 app.config["SESSION_COOKIE_HTTPONLY"] = True
 app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
 
 DB_NAME = os.path.join(os.path.dirname(os.path.abspath(__file__)), "edutrack.db")
 
+
+# --------------------------------------------------
+# DATABASE CONNECTION AND TABLE CREATION
+# --------------------------------------------------
 
 def get_db():
     conn = sqlite3.connect(DB_NAME)
@@ -31,191 +29,387 @@ def get_db():
     return conn
 
 
-def init_auth_db():
+def init_db():
     conn = get_db()
-    conn.execute("""
-        CREATE TABLE IF NOT EXISTS users (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            username TEXT NOT NULL UNIQUE,
-            password_hash TEXT NOT NULL,
-            created_at TEXT NOT NULL
-        )
-    """)
-    conn.commit()
-    conn.close()
+
+    try:
+        conn.executescript("""
+            CREATE TABLE IF NOT EXISTS users (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                username TEXT NOT NULL UNIQUE,
+                password_hash TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS students (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                student_code TEXT NOT NULL UNIQUE,
+                full_name TEXT NOT NULL,
+                class_name TEXT NOT NULL,
+                guardian_name TEXT,
+                guardian_phone TEXT,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS attendance (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                student_id INTEGER NOT NULL,
+                attendance_date TEXT NOT NULL,
+                status TEXT NOT NULL
+                    CHECK(status IN ('Present', 'Absent', 'Late')),
+                FOREIGN KEY(student_id) REFERENCES students(id),
+                UNIQUE(student_id, attendance_date)
+            );
+
+            CREATE TABLE IF NOT EXISTS followups (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                student_id INTEGER NOT NULL,
+                followup_date TEXT NOT NULL,
+                contact_method TEXT NOT NULL,
+                notes TEXT NOT NULL,
+                next_action TEXT,
+                FOREIGN KEY(student_id) REFERENCES students(id)
+            );
+        """)
+
+        conn.commit()
+
+    finally:
+        conn.close()
 
 
-init_auth_db()
+# Create all tables when the application starts.
+init_db()
 
+
+# --------------------------------------------------
+# LOGIN PROTECTION
+# --------------------------------------------------
 
 @app.before_request
 def require_login():
-    allowed_endpoints = {"login", "setup", "static"}
-    if request.endpoint in allowed_endpoints:
+
+    allowed_pages = ("login", "setup", "static")
+
+    if request.endpoint in allowed_pages:
         return None
 
     conn = get_db()
-    user_exists = conn.execute("SELECT 1 FROM users LIMIT 1").fetchone()
+
+    user = conn.execute(
+        "SELECT id FROM users LIMIT 1"
+    ).fetchone()
+
     conn.close()
 
-    if user_exists is None:
+    if user is None:
         return redirect(url_for("setup"))
 
-    if not session.get("user_id"):
+    if "user_id" not in session:
         return redirect(url_for("login"))
 
     return None
 
 
+# --------------------------------------------------
+# STUDENT ATTENDANCE RISK CALCULATION
+# --------------------------------------------------
+
 def risk_for(student_id):
+
     conn = get_db()
-    rows = conn.execute("""
-        SELECT status FROM attendance
+
+    records = conn.execute("""
+        SELECT status
+        FROM attendance
         WHERE student_id = ?
-        ORDER BY attendance_date DESC, id DESC
+        ORDER BY attendance_date DESC
         LIMIT 30
     """, (student_id,)).fetchall()
+
     conn.close()
 
-    if not rows:
+    if not records:
         return "Not rated", 0
 
-    attended = sum(1 for r in rows if r["status"] in ("Present", "Late"))
-    percentage = round(attended / len(rows) * 100)
+    attended = sum(
+        1 for record in records
+        if record["status"] in ("Present", "Late")
+    )
+
+    percentage = round((attended / len(records)) * 100)
 
     if percentage < 60:
-        level = "High"
+        risk = "High"
     elif percentage < 75:
-        level = "Medium"
+        risk = "Medium"
     else:
-        level = "Low"
+        risk = "Low"
 
-    return level, percentage
+    return risk, percentage
 
 
 def get_students():
+
     conn = get_db()
-    students = conn.execute(
-        "SELECT * FROM students ORDER BY id DESC"
-    ).fetchall()
+
+    records = conn.execute("""
+        SELECT *
+        FROM students
+        ORDER BY id DESC
+    """).fetchall()
+
     conn.close()
 
     result = []
-    for s in students:
-        level, percentage = risk_for(s["id"])
-        item = dict(s)
-        item["risk"] = level
+
+    for student in records:
+
+        risk, percentage = risk_for(student["id"])
+
+        item = dict(student)
+        item["risk"] = risk
         item["percentage"] = percentage
+
         result.append(item)
 
     return result
 
 
+# --------------------------------------------------
+# MAIN WEBSITE DESIGN
+# --------------------------------------------------
+
 BASE = """
 <!DOCTYPE html>
 <html lang="en">
 <head>
+
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+
 <title>{{ title }} | EduTrack</title>
+
 <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+
 <style>
-body { background:#f3f6fa; font-family:Arial,sans-serif; color:#253247; }
-.sidebar { background:#17365d; min-height:100vh; padding:25px 15px; }
-.brand { color:white; font-size:25px; font-weight:bold; margin-bottom:30px; }
-.sidebar a { display:block; color:#dce6f1; text-decoration:none; padding:12px 14px; border-radius:7px; margin-bottom:7px; }
-.sidebar a:hover { background:#31577f; color:white; }
-.main { padding:30px; }
-.topbar { background:white; padding:18px 22px; border-radius:12px; margin-bottom:25px; box-shadow:0 2px 8px #0000000a; }
-.card { border:0; border-radius:12px; box-shadow:0 2px 12px #0000000a; }
-.stat { font-size:29px; font-weight:bold; color:#17365d; }
-.table { vertical-align:middle; }
-.btn-primary { background:#1f4e79; border-color:#1f4e79; }
-.btn-primary:hover { background:#17365d; }
-footer { text-align:center; color:#718096; padding:25px; margin-top:35px; }
-.badge-high { background:#dc3545; }
-.badge-medium { background:#ffc107; color:#222; }
-.badge-low { background:#198754; }
+
+body {
+    background: #f3f6fa;
+    font-family: Arial, sans-serif;
+    color: #253247;
+}
+
+.sidebar {
+    background: #17365d;
+    min-height: 100vh;
+    padding: 25px 15px;
+}
+
+.brand {
+    color: white;
+    font-size: 25px;
+    font-weight: bold;
+    margin-bottom: 30px;
+}
+
+.sidebar a {
+    display: block;
+    color: #dce6f1;
+    text-decoration: none;
+    padding: 12px;
+    border-radius: 7px;
+    margin-bottom: 7px;
+}
+
+.sidebar a:hover {
+    background: #31577f;
+    color: white;
+}
+
+.main {
+    padding: 30px;
+}
+
+.topbar {
+    background: white;
+    padding: 18px 22px;
+    border-radius: 12px;
+    margin-bottom: 25px;
+}
+
+.card {
+    border: none;
+    border-radius: 12px;
+    box-shadow: 0 2px 12px #0000000a;
+}
+
+.stat {
+    font-size: 29px;
+    font-weight: bold;
+    color: #17365d;
+}
+
+.btn-primary {
+    background: #1f4e79;
+    border-color: #1f4e79;
+}
+
+.btn-primary:hover {
+    background: #17365d;
+}
+
+footer {
+    text-align: center;
+    color: #718096;
+    padding: 25px;
+    margin-top: 35px;
+}
+
 </style>
+
 </head>
+
 <body>
+
 <div class="container-fluid">
 <div class="row">
+
 <aside class="col-md-2 sidebar">
+
 <div class="brand">EduTrack</div>
-<a href="{{ url_for('dashboard') }}">⌂ Dashboard</a>
-<a href="{{ url_for('students') }}">♙ Students</a>
-<a href="{{ url_for('attendance') }}">✓ Attendance</a>
-<a href="{{ url_for('followups') }}">☎ Follow-ups</a>
-<a href="{{ url_for('reports') }}">▤ Reports</a>
+
+<a href="{{ url_for('dashboard') }}">Dashboard</a>
+<a href="{{ url_for('students') }}">Students</a>
+<a href="{{ url_for('attendance') }}">Attendance</a>
+<a href="{{ url_for('followups') }}">Follow-ups</a>
+<a href="{{ url_for('reports') }}">Reports</a>
+
 </aside>
+
 <main class="col-md-10 main">
+
 <div class="topbar d-flex justify-content-between align-items-center">
-<div><h4 class="mb-0">{{ title }}</h4><small class="text-muted">School Dropout Tracking and Follow-up System</small></div>
-<div class="d-flex align-items-center gap-3">
-<span>{{ today }}</span>
-<form method="POST" action="{{ url_for('logout') }}" class="m-0">
-<button type="submit" class="btn btn-sm btn-outline-primary">Logout</button>
+
+<div>
+<h4 class="mb-0">{{ title }}</h4>
+<small class="text-muted">
+School Dropout Tracking and Follow-up System
+</small>
+</div>
+
+<div>
+<span class="me-3">{{ today }}</span>
+
+<form method="POST" action="{{ url_for('logout') }}" class="d-inline">
+<button class="btn btn-sm btn-outline-primary">Logout</button>
 </form>
+
 </div>
 </div>
+
 {% with messages = get_flashed_messages() %}
-{% if messages %}
 {% for message in messages %}
 <div class="alert alert-info">{{ message }}</div>
 {% endfor %}
-{% endif %}
 {% endwith %}
+
 {{ content|safe }}
+
 <footer>
 <strong>EduTrack – Student Support System</strong><br>
 Designed &amp; Developed by Sidra Kulsum<br>
 Supporting students, building brighter futures.
 </footer>
+
 </main>
 </div>
 </div>
+
 </body>
 </html>
 """
 
 
 def page(title, body, **kwargs):
+
     content = render_template_string(body, **kwargs)
+
     return render_template_string(
-        BASE, title=title, content=content, today=date.today().isoformat()
+        BASE,
+        title=title,
+        content=content,
+        today=date.today().isoformat()
     )
 
 
+# --------------------------------------------------
+# LOGIN AND FIRST-TIME ADMIN SETUP
+# --------------------------------------------------
+
 AUTH_PAGE = """
 <!DOCTYPE html>
-<html lang="en">
+<html>
 <head>
+
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{{ heading }} | EduTrack</title>
+
+<title>EduTrack Login</title>
+
 <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+
 <style>
-body { background:#f3f6fa; font-family:Arial,sans-serif; color:#253247; }
-.auth-card { max-width:440px; margin:8vh auto; border:0; border-radius:14px; box-shadow:0 4px 20px #00000012; }
-.btn-primary { background:#1f4e79; border-color:#1f4e79; }
+body {
+    background: #f3f6fa;
+    font-family: Arial, sans-serif;
+}
+
+.auth-card {
+    max-width: 440px;
+    margin: 8vh auto;
+    border: none;
+    border-radius: 14px;
+    box-shadow: 0 4px 20px #00000012;
+}
+
+.btn-primary {
+    background: #1f4e79;
+    border-color: #1f4e79;
+}
 </style>
+
 </head>
+
 <body>
+
 <div class="container">
+
 <div class="card auth-card p-4 p-md-5">
-<h2 class="mb-2 text-center">EduTrack</h2>
-<p class="text-muted text-center mb-4">School Dropout Tracking and Follow-up System</p>
-<h4 class="mb-3">{{ heading }}</h4>
+
+<h2 class="text-center">EduTrack</h2>
+
+<p class="text-muted text-center">
+School Dropout Tracking and Follow-up System
+</p>
+
+<h4>{{ heading }}</h4>
+
 {% with messages = get_flashed_messages() %}
 {% for message in messages %}
 <div class="alert alert-info">{{ message }}</div>
 {% endfor %}
 {% endwith %}
+
 {{ form_html|safe }}
-<p class="text-muted small text-center mt-4 mb-0">Designed &amp; Developed by Sidra Kulsum</p>
+
+<p class="text-muted text-center mt-4 mb-0">
+Designed &amp; Developed by Sidra Kulsum
+</p>
+
 </div>
 </div>
+
 </body>
 </html>
 """
@@ -223,177 +417,303 @@ body { background:#f3f6fa; font-family:Arial,sans-serif; color:#253247; }
 
 @app.route("/setup", methods=["GET", "POST"])
 def setup():
+
     conn = get_db()
-    user_exists = conn.execute("SELECT 1 FROM users LIMIT 1").fetchone()
+
+    user = conn.execute(
+        "SELECT id FROM users LIMIT 1"
+    ).fetchone()
+
     conn.close()
 
-    if user_exists:
+    if user:
         return redirect(url_for("login"))
 
     if request.method == "POST":
+
         username = request.form.get("username", "").strip()
         password = request.form.get("password", "")
-        confirm_password = request.form.get("confirm_password", "")
+        confirm = request.form.get("confirm_password", "")
 
         if not username or not password:
-            flash("Please enter a username and password.")
+            flash("Enter username and password.")
+
         elif len(password) < 8:
-            flash("Use a password with at least 8 characters.")
-        elif password != confirm_password:
-            flash("The passwords do not match.")
+            flash("Password must contain at least 8 characters.")
+
+        elif password != confirm:
+            flash("Passwords do not match.")
+
         else:
+
             conn = get_db()
+
             try:
-                cursor = conn.execute(
-                    "INSERT INTO users (username, password_hash, created_at) VALUES (?, ?, ?)",
-                    (username, generate_password_hash(password), date.today().isoformat())
-                )
+
+                cursor = conn.execute("""
+                    INSERT INTO users
+                    (username, password_hash, created_at)
+                    VALUES (?, ?, ?)
+                """, (
+                    username,
+                    generate_password_hash(password),
+                    date.today().isoformat()
+                ))
+
                 conn.commit()
+
                 session.clear()
                 session["user_id"] = cursor.lastrowid
                 session["username"] = username
+
                 return redirect(url_for("dashboard"))
+
             except sqlite3.IntegrityError:
-                flash("That username already exists. Choose another one.")
+                flash("Username already exists.")
+
             finally:
                 conn.close()
 
     form_html = """
     <form method="POST">
-      <div class="mb-3">
-        <label class="form-label">Create admin username</label>
-        <input class="form-control" name="username" required autocomplete="username">
-      </div>
-      <div class="mb-3">
-        <label class="form-label">Create password (at least 8 characters)</label>
-        <input class="form-control" type="password" name="password" required minlength="8" autocomplete="new-password">
-      </div>
-      <div class="mb-3">
-        <label class="form-label">Confirm password</label>
-        <input class="form-control" type="password" name="confirm_password" required minlength="8" autocomplete="new-password">
-      </div>
-      <button class="btn btn-primary w-100" type="submit">Create Admin Account</button>
+
+    <div class="mb-3">
+    <label class="form-label">Admin Username</label>
+    <input class="form-control" name="username" required>
+    </div>
+
+    <div class="mb-3">
+    <label class="form-label">Password</label>
+    <input class="form-control" type="password"
+    name="password" minlength="8" required>
+    </div>
+
+    <div class="mb-3">
+    <label class="form-label">Confirm Password</label>
+    <input class="form-control" type="password"
+    name="confirm_password" minlength="8" required>
+    </div>
+
+    <button class="btn btn-primary w-100">
+    Create Admin Account
+    </button>
+
     </form>
     """
-    return render_template_string(AUTH_PAGE, heading="First-time Setup", form_html=form_html)
+
+    return render_template_string(
+        AUTH_PAGE,
+        heading="First-time Setup",
+        form_html=form_html
+    )
 
 
 @app.route("/login", methods=["GET", "POST"])
 def login():
+
     conn = get_db()
-    user_exists = conn.execute("SELECT 1 FROM users LIMIT 1").fetchone()
+
+    user_exists = conn.execute(
+        "SELECT id FROM users LIMIT 1"
+    ).fetchone()
+
     if user_exists is None:
         conn.close()
         return redirect(url_for("setup"))
 
     if request.method == "POST":
+
         username = request.form.get("username", "").strip()
         password = request.form.get("password", "")
-        user = conn.execute(
-            "SELECT id, username, password_hash FROM users WHERE username = ?",
-            (username,)
-        ).fetchone()
+
+        user = conn.execute("""
+            SELECT *
+            FROM users
+            WHERE username = ?
+        """, (username,)).fetchone()
+
         conn.close()
 
         if user and check_password_hash(user["password_hash"], password):
+
             session.clear()
             session["user_id"] = user["id"]
             session["username"] = user["username"]
+
             return redirect(url_for("dashboard"))
 
         flash("Incorrect username or password.")
+
     else:
         conn.close()
 
     form_html = """
     <form method="POST">
-      <div class="mb-3">
-        <label class="form-label">Username</label>
-        <input class="form-control" name="username" required autocomplete="username">
-      </div>
-      <div class="mb-3">
-        <label class="form-label">Password</label>
-        <input class="form-control" type="password" name="password" required autocomplete="current-password">
-      </div>
-      <button class="btn btn-primary w-100" type="submit">Login</button>
+
+    <div class="mb-3">
+    <label class="form-label">Username</label>
+    <input class="form-control" name="username" required>
+    </div>
+
+    <div class="mb-3">
+    <label class="form-label">Password</label>
+    <input class="form-control" type="password" name="password" required>
+    </div>
+
+    <button class="btn btn-primary w-100">Login</button>
+
     </form>
     """
-    return render_template_string(AUTH_PAGE, heading="Admin Login", form_html=form_html)
+
+    return render_template_string(
+        AUTH_PAGE,
+        heading="Admin Login",
+        form_html=form_html
+    )
 
 
 @app.route("/logout", methods=["POST"])
 def logout():
+
     session.clear()
     flash("You have been logged out.")
+
     return redirect(url_for("login"))
 
 
+# --------------------------------------------------
+# DASHBOARD
+# --------------------------------------------------
+
 @app.route("/")
 def dashboard():
+
     conn = get_db()
-    total = conn.execute("SELECT COUNT(*) FROM students").fetchone()[0]
+
+    total = conn.execute(
+        "SELECT COUNT(*) FROM students"
+    ).fetchone()[0]
+
     present = conn.execute("""
         SELECT COUNT(*) FROM attendance
-        WHERE attendance_date=? AND status IN ('Present','Late')
+        WHERE attendance_date = ?
+        AND status IN ('Present', 'Late')
     """, (date.today().isoformat(),)).fetchone()[0]
+
     absent = conn.execute("""
         SELECT COUNT(*) FROM attendance
-        WHERE attendance_date=? AND status='Absent'
+        WHERE attendance_date = ?
+        AND status = 'Absent'
     """, (date.today().isoformat(),)).fetchone()[0]
+
     followup_count = conn.execute(
         "SELECT COUNT(*) FROM followups"
     ).fetchone()[0]
+
     conn.close()
 
-    students_list = get_students()
-    high = sum(1 for s in students_list if s["risk"] == "High")
-    medium = sum(1 for s in students_list if s["risk"] == "Medium")
-    low = sum(1 for s in students_list if s["risk"] == "Low")
+    student_list = get_students()
+
+    high = sum(1 for s in student_list if s["risk"] == "High")
+    medium = sum(1 for s in student_list if s["risk"] == "Medium")
+    low = sum(1 for s in student_list if s["risk"] == "Low")
 
     body = """
     <div class="row g-3 mb-4">
-      {% for label,value in stats %}
-      <div class="col-md-3">
-        <div class="card p-4">
-          <div class="text-muted">{{ label }}</div>
-          <div class="stat">{{ value }}</div>
-        </div>
-      </div>
-      {% endfor %}
-    </div>
+
+    {% for label, value in stats %}
+    <div class="col-md-3">
     <div class="card p-4">
-      <h5>Student Risk Overview</h5>
-      <div class="row mt-3">
-        <div class="col-md-4"><h3 class="text-danger">{{ high }}</h3>High Risk</div>
-        <div class="col-md-4"><h3 class="text-warning">{{ medium }}</h3>Medium Risk</div>
-        <div class="col-md-4"><h3 class="text-success">{{ low }}</h3>Low Risk</div>
-      </div>
-      <p class="text-muted mt-3 mb-0">Risk is estimated using the latest 30 attendance records. Students without attendance records are not rated.</p>
+    <div class="text-muted">{{ label }}</div>
+    <div class="stat">{{ value }}</div>
     </div>
-    <div class="card p-4 mt-4">
-      <h5>Recent Students</h5>
-      <div class="table-responsive">
-      <table class="table">
-      <tr><th>Student ID</th><th>Name</th><th>Class</th><th>Attendance</th><th>Risk</th></tr>
-      {% for s in students %}
-      <tr><td>{{ s.student_code }}</td><td>{{ s.full_name }}</td>
-      <td>{{ s.class_name }}</td><td>{{ s.percentage }}%</td>
-      <td>{{ s.risk }}</td></tr>
-      {% else %}
-      <tr><td colspan="5">No students added yet.</td></tr>
-      {% endfor %}
-      </table></div>
+    </div>
+    {% endfor %}
+
+    </div>
+
+    <div class="card p-4 mb-4">
+
+    <h5>Student Risk Overview</h5>
+
+    <div class="row mt-3">
+
+    <div class="col-md-4">
+    <h3 class="text-danger">{{ high }}</h3>
+    High Risk
+    </div>
+
+    <div class="col-md-4">
+    <h3 class="text-warning">{{ medium }}</h3>
+    Medium Risk
+    </div>
+
+    <div class="col-md-4">
+    <h3 class="text-success">{{ low }}</h3>
+    Low Risk
+    </div>
+
+    </div>
+    </div>
+
+    <div class="card p-4">
+
+    <h5>Recent Students</h5>
+
+    <div class="table-responsive">
+    <table class="table">
+
+    <tr>
+    <th>Student ID</th>
+    <th>Name</th>
+    <th>Class</th>
+    <th>Attendance</th>
+    <th>Risk</th>
+    </tr>
+
+    {% for s in students %}
+    <tr>
+    <td>{{ s.student_code }}</td>
+    <td>{{ s.full_name }}</td>
+    <td>{{ s.class_name }}</td>
+    <td>{{ s.percentage }}%</td>
+    <td>{{ s.risk }}</td>
+    </tr>
+
+    {% else %}
+    <tr><td colspan="5">No students added yet.</td></tr>
+    {% endfor %}
+
+    </table>
+    </div>
     </div>
     """
-    return page("Dashboard", body,
-                stats=[("Total Students", total), ("Present Today", present),
-                       ("Absent Today", absent), ("Follow-ups Logged", followup_count)],
-                high=high, medium=medium, low=low, students=students_list)
 
+    return page(
+        "Dashboard",
+        body,
+        stats=[
+            ("Total Students", total),
+            ("Present Today", present),
+            ("Absent Today", absent),
+            ("Follow-ups Logged", followup_count)
+        ],
+        high=high,
+        medium=medium,
+        low=low,
+        students=student_list
+    )
+
+
+# --------------------------------------------------
+# STUDENT MANAGEMENT
+# --------------------------------------------------
 
 @app.route("/students", methods=["GET", "POST"])
 def students():
+
     if request.method == "POST":
+
         code = request.form.get("student_code", "").strip()
         name = request.form.get("full_name", "").strip()
         class_name = request.form.get("class_name", "").strip()
@@ -401,63 +721,147 @@ def students():
         phone = request.form.get("guardian_phone", "").strip()
 
         if not code or not name or not class_name:
+
             flash("Student ID, name and class are required.")
+
         else:
+
             conn = get_db()
+
             try:
+
                 conn.execute("""
                     INSERT INTO students
-                    (student_code, full_name, class_name, guardian_name,
-                     guardian_phone, created_at)
+                    (student_code, full_name, class_name,
+                     guardian_name, guardian_phone, created_at)
                     VALUES (?, ?, ?, ?, ?, ?)
-                """, (code, name, class_name, guardian, phone,
-                      date.today().isoformat()))
+                """, (
+                    code,
+                    name,
+                    class_name,
+                    guardian,
+                    phone,
+                    date.today().isoformat()
+                ))
+
                 conn.commit()
                 flash("Student added successfully.")
+
             except sqlite3.IntegrityError:
-                flash("That student ID already exists.")
+                flash("Student ID already exists.")
+
             finally:
                 conn.close()
+
         return redirect(url_for("students"))
 
     body = """
     <div class="card p-4 mb-4">
+
     <h5>Add New Student</h5>
+
     <form method="POST" class="row g-3">
-      <div class="col-md-4"><label class="form-label">Student ID *</label><input class="form-control" name="student_code" required></div>
-      <div class="col-md-4"><label class="form-label">Full Name *</label><input class="form-control" name="full_name" required></div>
-      <div class="col-md-4"><label class="form-label">Class *</label><input class="form-control" name="class_name" required></div>
-      <div class="col-md-6"><label class="form-label">Guardian Name</label><input class="form-control" name="guardian_name"></div>
-      <div class="col-md-6"><label class="form-label">Guardian Phone</label><input class="form-control" name="guardian_phone"></div>
-      <div class="col-12"><button class="btn btn-primary">Add Student</button></div>
-    </form></div>
+
+    <div class="col-md-4">
+    <label class="form-label">Student ID *</label>
+    <input class="form-control" name="student_code" required>
+    </div>
+
+    <div class="col-md-4">
+    <label class="form-label">Full Name *</label>
+    <input class="form-control" name="full_name" required>
+    </div>
+
+    <div class="col-md-4">
+    <label class="form-label">Class *</label>
+    <input class="form-control" name="class_name" required>
+    </div>
+
+    <div class="col-md-6">
+    <label class="form-label">Guardian Name</label>
+    <input class="form-control" name="guardian_name">
+    </div>
+
+    <div class="col-md-6">
+    <label class="form-label">Guardian Phone</label>
+    <input class="form-control" name="guardian_phone">
+    </div>
+
+    <div class="col-12">
+    <button class="btn btn-primary">Add Student</button>
+    </div>
+
+    </form>
+    </div>
+
     <div class="card p-4">
+
     <h5>Student Records</h5>
-    <div class="table-responsive"><table class="table">
-    <tr><th>ID</th><th>Name</th><th>Class</th><th>Guardian</th><th>Phone</th><th>Attendance</th><th>Risk</th><th>Action</th></tr>
-    {% for s in students %}
+
+    <div class="table-responsive">
+    <table class="table">
+
     <tr>
-    <td>{{ s.student_code }}</td><td>{{ s.full_name }}</td><td>{{ s.class_name }}</td>
-    <td>{{ s.guardian_name }}</td><td>{{ s.guardian_phone }}</td>
-    <td>{{ s.percentage }}%</td><td>{{ s.risk }}</td>
+    <th>ID</th>
+    <th>Name</th>
+    <th>Class</th>
+    <th>Guardian</th>
+    <th>Phone</th>
+    <th>Attendance</th>
+    <th>Risk</th>
+    <th>Actions</th>
+    </tr>
+
+    {% for s in students %}
+
+    <tr>
+    <td>{{ s.student_code }}</td>
+    <td>{{ s.full_name }}</td>
+    <td>{{ s.class_name }}</td>
+    <td>{{ s.guardian_name }}</td>
+    <td>{{ s.guardian_phone }}</td>
+    <td>{{ s.percentage }}%</td>
+    <td>{{ s.risk }}</td>
+
     <td>
-      <a class="btn btn-sm btn-outline-primary" href="{{ url_for('edit_student', student_id=s.id) }}">Edit</a>
-      <form method="POST" action="{{ url_for('delete_student', student_id=s.id) }}" class="d-inline" onsubmit="return confirm('Delete this student and related records?')">
-      <button class="btn btn-sm btn-outline-danger">Delete</button></form>
-    </td></tr>
+    <a class="btn btn-sm btn-outline-primary"
+    href="{{ url_for('edit_student', student_id=s.id) }}">
+    Edit
+    </a>
+
+    <form method="POST"
+    action="{{ url_for('delete_student', student_id=s.id) }}"
+    class="d-inline"
+    onsubmit="return confirm('Delete this student?')">
+
+    <button class="btn btn-sm btn-outline-danger">
+    Delete
+    </button>
+
+    </form>
+    </td>
+    </tr>
+
     {% else %}
     <tr><td colspan="8">No students found.</td></tr>
     {% endfor %}
-    </table></div></div>
+
+    </table>
+    </div>
+    </div>
     """
+
     return page("Students", body, students=get_students())
 
 
 @app.route("/students/edit/<int:student_id>", methods=["GET", "POST"])
 def edit_student(student_id):
+
     conn = get_db()
+
     student = conn.execute(
-        "SELECT * FROM students WHERE id=?", (student_id,)
+        "SELECT * FROM students WHERE id = ?",
+        (student_id,)
     ).fetchone()
 
     if student is None:
@@ -466,120 +870,290 @@ def edit_student(student_id):
         return redirect(url_for("students"))
 
     if request.method == "POST":
-        conn.execute("""
-            UPDATE students SET student_code=?, full_name=?, class_name=?,
-            guardian_name=?, guardian_phone=? WHERE id=?
-        """, (
-            request.form.get("student_code", "").strip(),
-            request.form.get("full_name", "").strip(),
-            request.form.get("class_name", "").strip(),
-            request.form.get("guardian_name", "").strip(),
-            request.form.get("guardian_phone", "").strip(),
-            student_id
-        ))
-        conn.commit()
-        conn.close()
-        flash("Student details updated.")
+
+        code = request.form.get("student_code", "").strip()
+        name = request.form.get("full_name", "").strip()
+        class_name = request.form.get("class_name", "").strip()
+        guardian = request.form.get("guardian_name", "").strip()
+        phone = request.form.get("guardian_phone", "").strip()
+
+        if not code or not name or not class_name:
+            conn.close()
+            flash("Student ID, name and class are required.")
+            return redirect(url_for("edit_student", student_id=student_id))
+
+        try:
+
+            conn.execute("""
+                UPDATE students
+                SET student_code = ?, full_name = ?, class_name = ?,
+                    guardian_name = ?, guardian_phone = ?
+                WHERE id = ?
+            """, (code, name, class_name, guardian, phone, student_id))
+
+            conn.commit()
+            flash("Student details updated.")
+
+        except sqlite3.IntegrityError:
+            flash("Student ID already exists.")
+
+        finally:
+            conn.close()
+
         return redirect(url_for("students"))
 
     conn.close()
+
     body = """
     <div class="card p-4">
+
     <h5>Edit Student</h5>
+
     <form method="POST" class="row g-3">
-    <div class="col-md-4"><label class="form-label">Student ID</label><input class="form-control" name="student_code" value="{{ s.student_code }}" required></div>
-    <div class="col-md-4"><label class="form-label">Full Name</label><input class="form-control" name="full_name" value="{{ s.full_name }}" required></div>
-    <div class="col-md-4"><label class="form-label">Class</label><input class="form-control" name="class_name" value="{{ s.class_name }}" required></div>
-    <div class="col-md-6"><label class="form-label">Guardian Name</label><input class="form-control" name="guardian_name" value="{{ s.guardian_name }}"></div>
-    <div class="col-md-6"><label class="form-label">Guardian Phone</label><input class="form-control" name="guardian_phone" value="{{ s.guardian_phone }}"></div>
-    <div class="col-12"><button class="btn btn-primary">Save Changes</button> <a href="{{ url_for('students') }}" class="btn btn-secondary">Cancel</a></div>
-    </form></div>
+
+    <div class="col-md-4">
+    <label class="form-label">Student ID</label>
+    <input class="form-control" name="student_code"
+    value="{{ s.student_code }}" required>
+    </div>
+
+    <div class="col-md-4">
+    <label class="form-label">Full Name</label>
+    <input class="form-control" name="full_name"
+    value="{{ s.full_name }}" required>
+    </div>
+
+    <div class="col-md-4">
+    <label class="form-label">Class</label>
+    <input class="form-control" name="class_name"
+    value="{{ s.class_name }}" required>
+    </div>
+
+    <div class="col-md-6">
+    <label class="form-label">Guardian Name</label>
+    <input class="form-control" name="guardian_name"
+    value="{{ s.guardian_name or '' }}">
+    </div>
+
+    <div class="col-md-6">
+    <label class="form-label">Guardian Phone</label>
+    <input class="form-control" name="guardian_phone"
+    value="{{ s.guardian_phone or '' }}">
+    </div>
+
+    <div class="col-12">
+    <button class="btn btn-primary">Save Changes</button>
+    <a href="{{ url_for('students') }}" class="btn btn-secondary">Cancel</a>
+    </div>
+
+    </form>
+    </div>
     """
+
     return page("Edit Student", body, s=student)
 
 
 @app.route("/students/delete/<int:student_id>", methods=["POST"])
 def delete_student(student_id):
+
     conn = get_db()
-    conn.execute("DELETE FROM students WHERE id=?", (student_id,))
+
+    conn.execute(
+        "DELETE FROM attendance WHERE student_id = ?",
+        (student_id,)
+    )
+
+    conn.execute(
+        "DELETE FROM followups WHERE student_id = ?",
+        (student_id,)
+    )
+
+    conn.execute(
+        "DELETE FROM students WHERE id = ?",
+        (student_id,)
+    )
+
     conn.commit()
     conn.close()
+
     flash("Student and related records deleted.")
+
     return redirect(url_for("students"))
 
 
+# --------------------------------------------------
+# ATTENDANCE MANAGEMENT
+# --------------------------------------------------
+
 @app.route("/attendance", methods=["GET", "POST"])
 def attendance():
+
     conn = get_db()
-    student_list = conn.execute(
-        "SELECT id, student_code, full_name FROM students ORDER BY full_name"
-    ).fetchall()
+
+    student_list = conn.execute("""
+        SELECT id, student_code, full_name
+        FROM students
+        ORDER BY full_name
+    """).fetchall()
 
     if request.method == "POST":
+
         student_id = request.form.get("student_id")
         attendance_date = request.form.get("attendance_date")
         status = request.form.get("status")
 
-        if not student_id or not attendance_date or status not in ("Present", "Absent", "Late"):
+        if (
+            not student_id
+            or not attendance_date
+            or status not in ("Present", "Absent", "Late")
+        ):
+
             flash("Please complete all attendance fields.")
+
         else:
+
             conn.execute("""
-                INSERT INTO attendance (student_id, attendance_date, status)
+                INSERT INTO attendance
+                (student_id, attendance_date, status)
                 VALUES (?, ?, ?)
+
                 ON CONFLICT(student_id, attendance_date)
-                DO UPDATE SET status=excluded.status
+                DO UPDATE SET status = excluded.status
             """, (student_id, attendance_date, status))
+
             conn.commit()
             flash("Attendance saved successfully.")
 
         conn.close()
+
         return redirect(url_for("attendance"))
 
     history = conn.execute("""
-        SELECT a.id, s.student_code, s.full_name,
-               a.attendance_date, a.status
-        FROM attendance a JOIN students s ON s.id=a.student_id
-        ORDER BY a.attendance_date DESC, a.id DESC
+        SELECT
+            a.attendance_date,
+            a.status,
+            s.student_code,
+            s.full_name
+
+        FROM attendance a
+
+        JOIN students s
+        ON s.id = a.student_id
+
+        ORDER BY a.attendance_date DESC
     """).fetchall()
+
     conn.close()
 
     body = """
     <div class="card p-4 mb-4">
+
     <h5>Mark Attendance</h5>
+
     {% if students %}
+
     <form method="POST" class="row g-3">
-    <div class="col-md-4"><label class="form-label">Student</label>
+
+    <div class="col-md-4">
+    <label class="form-label">Student</label>
+
     <select class="form-select" name="student_id" required>
     <option value="">Select Student</option>
-    {% for s in students %}<option value="{{ s.id }}">{{ s.student_code }} - {{ s.full_name }}</option>{% endfor %}
-    </select></div>
-    <div class="col-md-3"><label class="form-label">Date</label><input type="date" class="form-control" name="attendance_date" value="{{ today }}" required></div>
-    <div class="col-md-3"><label class="form-label">Status</label>
-    <select class="form-select" name="status"><option>Present</option><option>Absent</option><option>Late</option></select></div>
-    <div class="col-md-2 d-flex align-items-end"><button class="btn btn-primary w-100">Save</button></div>
-    </form>
-    {% else %}<p>Add a student before marking attendance.</p>{% endif %}
-    </div>
-    <div class="card p-4"><h5>Attendance History</h5>
-    <div class="table-responsive"><table class="table">
-    <tr><th>Student ID</th><th>Name</th><th>Date</th><th>Status</th></tr>
-    {% for a in history %}
-    <tr><td>{{ a.student_code }}</td><td>{{ a.full_name }}</td><td>{{ a.attendance_date }}</td><td>{{ a.status }}</td></tr>
-    {% else %}<tr><td colspan="4">No attendance records.</td></tr>{% endfor %}
-    </table></div></div>
-    """
-    return page("Attendance", body, students=student_list,
-                history=history, today=date.today().isoformat())
 
+    {% for s in students %}
+    <option value="{{ s.id }}">
+    {{ s.student_code }} - {{ s.full_name }}
+    </option>
+    {% endfor %}
+
+    </select>
+    </div>
+
+    <div class="col-md-3">
+    <label class="form-label">Date</label>
+    <input type="date" class="form-control"
+    name="attendance_date" value="{{ today }}" required>
+    </div>
+
+    <div class="col-md-3">
+    <label class="form-label">Status</label>
+
+    <select class="form-select" name="status">
+    <option>Present</option>
+    <option>Absent</option>
+    <option>Late</option>
+    </select>
+    </div>
+
+    <div class="col-md-2 d-flex align-items-end">
+    <button class="btn btn-primary w-100">Save</button>
+    </div>
+
+    </form>
+
+    {% else %}
+    <p>Add a student before marking attendance.</p>
+    {% endif %}
+
+    </div>
+
+    <div class="card p-4">
+
+    <h5>Attendance History</h5>
+
+    <div class="table-responsive">
+    <table class="table">
+
+    <tr>
+    <th>Student ID</th>
+    <th>Name</th>
+    <th>Date</th>
+    <th>Status</th>
+    </tr>
+
+    {% for a in history %}
+    <tr>
+    <td>{{ a.student_code }}</td>
+    <td>{{ a.full_name }}</td>
+    <td>{{ a.attendance_date }}</td>
+    <td>{{ a.status }}</td>
+    </tr>
+
+    {% else %}
+    <tr><td colspan="4">No attendance records.</td></tr>
+    {% endfor %}
+
+    </table>
+    </div>
+    </div>
+    """
+
+    return page(
+        "Attendance",
+        body,
+        students=student_list,
+        history=history,
+        today=date.today().isoformat()
+    )
+
+
+# --------------------------------------------------
+# STUDENT FOLLOW-UP MANAGEMENT
+# --------------------------------------------------
 
 @app.route("/followups", methods=["GET", "POST"])
 def followups():
+
     conn = get_db()
-    student_list = conn.execute(
-        "SELECT id, student_code, full_name FROM students ORDER BY full_name"
-    ).fetchall()
+
+    student_list = conn.execute("""
+        SELECT id, student_code, full_name
+        FROM students
+        ORDER BY full_name
+    """).fetchall()
 
     if request.method == "POST":
+
         student_id = request.form.get("student_id")
         followup_date = request.form.get("followup_date")
         method = request.form.get("contact_method")
@@ -587,88 +1161,243 @@ def followups():
         next_action = request.form.get("next_action", "").strip()
 
         if not student_id or not followup_date or not method or not notes:
-            flash("Please fill in the required follow-up details.")
+
+            flash("Please fill in all required follow-up details.")
+
         else:
+
             conn.execute("""
                 INSERT INTO followups
                 (student_id, followup_date, contact_method, notes, next_action)
                 VALUES (?, ?, ?, ?, ?)
-            """, (student_id, followup_date, method, notes, next_action))
+            """, (
+                student_id,
+                followup_date,
+                method,
+                notes,
+                next_action
+            ))
+
             conn.commit()
             flash("Follow-up recorded successfully.")
 
         conn.close()
+
         return redirect(url_for("followups"))
 
     history = conn.execute("""
-        SELECT f.*, s.student_code, s.full_name
-        FROM followups f JOIN students s ON s.id=f.student_id
-        ORDER BY f.followup_date DESC, f.id DESC
+        SELECT
+            f.followup_date,
+            f.contact_method,
+            f.notes,
+            f.next_action,
+            s.student_code,
+            s.full_name
+
+        FROM followups f
+
+        JOIN students s
+        ON s.id = f.student_id
+
+        ORDER BY f.followup_date DESC
     """).fetchall()
+
     conn.close()
 
     body = """
-    <div class="card p-4 mb-4"><h5>Record Follow-up</h5>
+    <div class="card p-4 mb-4">
+
+    <h5>Record Follow-up</h5>
+
     {% if students %}
+
     <form method="POST" class="row g-3">
-    <div class="col-md-4"><label class="form-label">Student</label>
+
+    <div class="col-md-4">
+    <label class="form-label">Student</label>
+
     <select class="form-select" name="student_id" required>
     <option value="">Select Student</option>
-    {% for s in students %}<option value="{{ s.id }}">{{ s.student_code }} - {{ s.full_name }}</option>{% endfor %}
-    </select></div>
-    <div class="col-md-3"><label class="form-label">Date</label><input type="date" name="followup_date" class="form-control" value="{{ today }}" required></div>
-    <div class="col-md-5"><label class="form-label">Contact Method</label>
-    <select class="form-select" name="contact_method"><option>In person</option><option>Phone call</option><option>SMS</option><option>Email</option><option>Home visit</option></select></div>
-    <div class="col-md-6"><label class="form-label">Notes</label><textarea name="notes" class="form-control" rows="3" required></textarea></div>
-    <div class="col-md-6"><label class="form-label">Next Action</label><textarea name="next_action" class="form-control" rows="3"></textarea></div>
-    <div class="col-12"><button class="btn btn-primary">Save Follow-up</button></div>
-    </form>
-    {% else %}<p>Add a student before recording a follow-up.</p>{% endif %}
-    </div>
-    <div class="card p-4"><h5>Follow-up History</h5>
-    <div class="table-responsive"><table class="table">
-    <tr><th>Date</th><th>Student</th><th>Method</th><th>Notes</th><th>Next Action</th></tr>
-    {% for f in history %}
-    <tr><td>{{ f.followup_date }}</td><td>{{ f.full_name }} ({{ f.student_code }})</td>
-    <td>{{ f.contact_method }}</td><td>{{ f.notes }}</td><td>{{ f.next_action }}</td></tr>
-    {% else %}<tr><td colspan="5">No follow-ups recorded.</td></tr>{% endfor %}
-    </table></div></div>
-    """
-    return page("Follow-ups", body, students=student_list,
-                history=history, today=date.today().isoformat())
 
+    {% for s in students %}
+    <option value="{{ s.id }}">
+    {{ s.student_code }} - {{ s.full_name }}
+    </option>
+    {% endfor %}
+
+    </select>
+    </div>
+
+    <div class="col-md-3">
+    <label class="form-label">Date</label>
+    <input type="date" class="form-control"
+    name="followup_date" value="{{ today }}" required>
+    </div>
+
+    <div class="col-md-5">
+    <label class="form-label">Contact Method</label>
+
+    <select class="form-select" name="contact_method">
+    <option>In person</option>
+    <option>Phone call</option>
+    <option>SMS</option>
+    <option>Email</option>
+    <option>Home visit</option>
+    </select>
+    </div>
+
+    <div class="col-md-6">
+    <label class="form-label">Notes</label>
+    <textarea name="notes" class="form-control"
+    rows="3" required></textarea>
+    </div>
+
+    <div class="col-md-6">
+    <label class="form-label">Next Action</label>
+    <textarea name="next_action" class="form-control"
+    rows="3"></textarea>
+    </div>
+
+    <div class="col-12">
+    <button class="btn btn-primary">Save Follow-up</button>
+    </div>
+
+    </form>
+
+    {% else %}
+    <p>Add a student before recording a follow-up.</p>
+    {% endif %}
+
+    </div>
+
+    <div class="card p-4">
+
+    <h5>Follow-up History</h5>
+
+    <div class="table-responsive">
+    <table class="table">
+
+    <tr>
+    <th>Date</th>
+    <th>Student</th>
+    <th>Method</th>
+    <th>Notes</th>
+    <th>Next Action</th>
+    </tr>
+
+    {% for f in history %}
+    <tr>
+    <td>{{ f.followup_date }}</td>
+    <td>{{ f.full_name }} ({{ f.student_code }})</td>
+    <td>{{ f.contact_method }}</td>
+    <td>{{ f.notes }}</td>
+    <td>{{ f.next_action }}</td>
+    </tr>
+
+    {% else %}
+    <tr><td colspan="5">No follow-ups recorded.</td></tr>
+    {% endfor %}
+
+    </table>
+    </div>
+    </div>
+    """
+
+    return page(
+        "Follow-ups",
+        body,
+        students=student_list,
+        history=history,
+        today=date.today().isoformat()
+    )
+
+
+# --------------------------------------------------
+# REPORTS
+# --------------------------------------------------
 
 @app.route("/reports")
 def reports():
-    students_list = get_students()
-    high = sum(1 for s in students_list if s["risk"] == "High")
-    medium = sum(1 for s in students_list if s["risk"] == "Medium")
-    low = sum(1 for s in students_list if s["risk"] == "Low")
-    not_rated = sum(1 for s in students_list if s["risk"] == "Not rated")
+
+    student_list = get_students()
+
+    high = sum(1 for s in student_list if s["risk"] == "High")
+    medium = sum(1 for s in student_list if s["risk"] == "Medium")
+    low = sum(1 for s in student_list if s["risk"] == "Low")
+    not_rated = sum(1 for s in student_list if s["risk"] == "Not rated")
 
     body = """
     <div class="row g-3 mb-4">
-    {% for label,value in stats %}
-    <div class="col-md-3"><div class="card p-4">
-    <div class="text-muted">{{ label }}</div><div class="stat">{{ value }}</div>
-    </div></div>{% endfor %}
+
+    {% for label, value in stats %}
+    <div class="col-md-3">
+
+    <div class="card p-4">
+    <div class="text-muted">{{ label }}</div>
+    <div class="stat">{{ value }}</div>
     </div>
-    <div class="card p-4"><h5>Student Attendance and Risk Report</h5>
-    <div class="table-responsive"><table class="table">
-    <tr><th>Student ID</th><th>Name</th><th>Class</th><th>Attendance</th><th>Risk Level</th></tr>
+
+    </div>
+    {% endfor %}
+
+    </div>
+
+    <div class="card p-4">
+
+    <h5>Student Attendance and Risk Report</h5>
+
+    <div class="table-responsive">
+    <table class="table">
+
+    <tr>
+    <th>Student ID</th>
+    <th>Name</th>
+    <th>Class</th>
+    <th>Attendance</th>
+    <th>Risk Level</th>
+    </tr>
+
     {% for s in students %}
-    <tr><td>{{ s.student_code }}</td><td>{{ s.full_name }}</td>
-    <td>{{ s.class_name }}</td><td>{{ s.percentage }}%</td>
-    <td>{{ s.risk }}</td></tr>
-    {% else %}<tr><td colspan="5">No student records available.</td></tr>{% endfor %}
-    </table></div>
-    <p class="text-muted mt-3">Risk is based on the latest 30 recorded attendance entries. Present and Late count as attended. These are demonstration thresholds, not a validated prediction model.</p>
+
+    <tr>
+    <td>{{ s.student_code }}</td>
+    <td>{{ s.full_name }}</td>
+    <td>{{ s.class_name }}</td>
+    <td>{{ s.percentage }}%</td>
+    <td>{{ s.risk }}</td>
+    </tr>
+
+    {% else %}
+    <tr><td colspan="5">No student records available.</td></tr>
+    {% endfor %}
+
+    </table>
+    </div>
+
+    <p class="text-muted mt-3">
+    Risk is calculated using the latest 30 attendance records.
+    Present and Late count as attended.
+    </p>
+
     </div>
     """
-    return page("Reports", body, students=students_list,
-                stats=[("High Risk", high), ("Medium Risk", medium),
-                       ("Low Risk", low), ("Not Rated", not_rated)])
 
+    return page(
+        "Reports",
+        body,
+        students=student_list,
+        stats=[
+            ("High Risk", high),
+            ("Medium Risk", medium),
+            ("Low Risk", low),
+            ("Not Rated", not_rated)
+        ]
+    )
+
+
+# --------------------------------------------------
+# RUN APPLICATION
+# --------------------------------------------------
 
 if __name__ == "__main__":
     app.run(debug=True)
